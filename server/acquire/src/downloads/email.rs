@@ -4,15 +4,11 @@
 //! off, change the host or credentials, without a restart. An unconfigured
 //! section (empty host) means notifications are silently skipped.
 
-use std::sync::Arc;
-
 use crate::downloads::store::TaskRow;
 use droppedneedle_kernel::runtime_config::{Live, Section};
-use lettre::{
-    message::{header, MultiPart, SinglePart},
-    transport::smtp::authentication::Credentials,
-    AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
-};
+use lettre::message::{header, MultiPart, SinglePart};
+use lettre::transport::smtp::authentication::Credentials;
+use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use tracing::{error, info, warn};
 
 /// SMTP client built lazily from the live settings. Rebuilt whenever the
@@ -52,25 +48,26 @@ impl SmtpMailer {
             return;
         }
 
+        let from_name = if section.from_name.trim().is_empty() {
+            "DroppedNeedle"
+        } else {
+            section.from_name.trim()
+        };
+
+        let from = format!("{} <{}>", from_name, section.from_email.trim());
+        let from = from.parse::<lettre::message::Mailbox>().unwrap_or_else(|_| {
+            format!("DroppedNeedle <{}>", section.from_email.trim())
+                .parse::<lettre::message::Mailbox>()
+                .unwrap()
+        });
+
         let builder = Message::builder()
-            .from(
-                format!(
-                    "{} <{}>",
-                    section.from_name.trim(),
-                    section.from_email.trim()
-                )
-                .parse()
-                .unwrap_or_else(|_| {
-                    format!("DroppedNeedle <{}>", section.from_email.trim())
-                        .parse()
-                        .unwrap()
-                }),
-            )
+            .from(from)
             .to(user_email.parse().unwrap())
             .subject(format!(
                 "Seu álbum foi importado: {}",
                 task.album_title
-            ));
+            )));
 
         let builder = match builder {
             Ok(b) => b,
@@ -80,7 +77,7 @@ impl SmtpMailer {
             }
         };
 
-        let html = download_completed_html(task, &section.from_name, &section.base_url);
+        let html = download_completed_html(task, from_name, &section.base_url);
         let email = match builder.multipart(
             MultiPart::alternative()
                 .singlepart(
@@ -164,11 +161,6 @@ fn download_completed_text(task: &TaskRow) -> String {
 /// The cover is fetched from the MusicBrainz Cover Art Archive using the
 /// release-group MBID already on the task; no server-side HTTP is needed.
 fn download_completed_html(task: &TaskRow, from_name: &str, base_url: &str) -> String {
-    let from_name = if from_name.trim().is_empty() {
-        "DroppedNeedle"
-    } else {
-        from_name.trim()
-    };
     let cover = if !task.release_group_mbid.trim().is_empty() {
         format!(
             r#"<img src="https://coverartarchive.org/release-group/{}/front" alt="Capa do álbum" style="display:block;width:160px;height:160px;object-fit:cover;border-radius:8px;margin:0 auto 12px;background:#192219;border:1px solid #4d604d;" onerror="this.style.display='none';" />"#,

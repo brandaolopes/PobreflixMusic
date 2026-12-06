@@ -27,7 +27,7 @@
 pub mod http;
 pub mod journal;
 pub mod landing_rows;
-mod email;
+pub mod email;
 pub mod orphans;
 pub mod plan;
 pub mod quarantine;

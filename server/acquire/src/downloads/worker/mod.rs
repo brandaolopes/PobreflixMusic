@@ -38,14 +38,14 @@ use crate::downloads::sources::{DownloadSource, SourceHandle};
 use crate::downloads::state::AttemptState;
 use crate::downloads::store::{AttemptRow, StoreError};
 use crate::downloads::watchdog::{RetryPolicy, Watchdog, WatchdogConfig};
-use crate::email::SmtpMailer;
+use crate::downloads::email::SmtpMailer;
 use crate::landing::LandingService;
 use crate::library_ready::LibraryWait;
 use crate::readiness::SourceReadiness;
 use crate::search_jobs::review::ReviewMode;
 use crate::sources::JournalOwnership;
 use crate::target::Targets;
-use droppedneedle_auth::users::stores::Users;
+use droppedneedle_auth::users::sqlite::Users;
 use droppedneedle_providers::health::ServiceHealth;
 
 mod cleanup;

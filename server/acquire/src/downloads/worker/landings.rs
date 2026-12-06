@@ -342,8 +342,8 @@ impl DownloadWorker {
                 )
                 .await;
                 // Notification email: only for asks a person made or that
-                # result from a followed artist or a wanted watch, never
-                # for upgrades or edition-driven redispatches.
+                // result from a followed artist or a wanted watch, never
+                // for upgrades or edition-driven redispatches.
                 let should_notify = matches!(
                     origin,
                     DispatchOrigin::User | DispatchOrigin::Follow | DispatchOrigin::Wanted
