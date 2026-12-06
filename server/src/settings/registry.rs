@@ -19,8 +19,8 @@ use droppedneedle_kernel::extract::ValidJson;
 use droppedneedle_kernel::mount::{Routes, routes};
 use droppedneedle_kernel::runtime_config::secret_sections::{
     AdvancedSettings, EventsSettings, JellyfinConnection, LastFmSettings, NavidromeConnection,
-    OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection, WrappedSettings,
-    YouTubeConnection,
+    OidcConnection, PlexConnection, ProwlarrConnection, SlskdConnection, SmtpSettings,
+    WrappedSettings, YouTubeConnection,
 };
 use droppedneedle_kernel::runtime_config::sections::{
     AppConnect, Backups, ConnectApps, CustomCards, DeemixConnection, EditionPreferences,
@@ -306,6 +306,12 @@ section_routes! {
         get get_slskd: "Read the slskd connection (key masked unless unset)."
             => "slskd connection";
         put put_slskd: "Save the slskd connection (a masked key keeps the stored one)."
+            => "Saved connection";
+    }
+    secret SmtpSettings at "/api/v3/settings/smtp", read admin, write admin {
+        get get_smtp: "Read the SMTP connection for download-completed email (password masked unless unset)."
+            => "SMTP connection";
+        put put_smtp: "Save the SMTP connection (a masked password keeps the stored one)."
             => "Saved connection";
     }
     secret EventsSettings at "/api/v3/settings/events", read admin, write admin {

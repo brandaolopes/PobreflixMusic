@@ -341,9 +341,16 @@ pub fn worker_with(
         .expect("deemix wiring"),
     ));
     let worker_settings = Arc::new(WorkerSettings::new(settings, clients));
+    use droppedneedle_acquire::downloads::email::SmtpMailer;
+    use droppedneedle_auth::sqlite::{AuthDb, Users};
+    let auth_db = AuthDb::new(&platform.db, platform.clock.clone());
+    let users = Arc::new(Users::new(&auth_db));
+    let smtp = Arc::new(SmtpMailer::new(settings.live()));
     Arc::new(DownloadWorker::new(
         journal,
         worker_settings.clone(),
+        smtp.clone(),
+        users.clone(),
         SourceReadiness::new(worker_settings),
         events,
         health,
@@ -407,9 +414,16 @@ pub async fn worker_with_newznab(
         settings.live(),
     ));
     let worker_settings = Arc::new(WorkerSettings::new(settings, clients));
+    use droppedneedle_acquire::downloads::email::SmtpMailer;
+    use droppedneedle_auth::sqlite::{AuthDb, Users};
+    let auth_db = AuthDb::new(&platform.db, platform.clock.clone());
+    let users = Arc::new(Users::new(&auth_db));
+    let smtp = Arc::new(SmtpMailer::new(settings.live()));
     Arc::new(DownloadWorker::new(
         journal,
         worker_settings.clone(),
+        smtp.clone(),
+        users.clone(),
         SourceReadiness::new(worker_settings),
         platform.events.clone(),
         Default::default(),

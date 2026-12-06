@@ -9,7 +9,7 @@ use crate::downloads::source_tag::SourceTag;
 use crate::downloads::watchdog::{RetryPolicy, WatchdogConfig};
 use crate::downloads::worker::{SourceSet, WorkerConfig};
 use crate::settings::{clamp_u64, clamp_usize};
-use droppedneedle_kernel::runtime_config::secret_sections::{DownloadClients, TypedLibrary};
+use droppedneedle_kernel::runtime_config::secret_sections::{DownloadClients, SmtpSettings, TypedLibrary};
 use droppedneedle_kernel::runtime_config::sections::{
     DownloadPolicy, MusicBrainzSettings, SourcePriority,
 };
@@ -24,6 +24,7 @@ pub struct WorkerSettings {
     usenet: Live<DownloadClients>,
     library: Live<TypedLibrary>,
     musicbrainz: Live<MusicBrainzSettings>,
+    smtp: Live<SmtpSettings>,
 }
 
 impl WorkerSettings {
@@ -36,7 +37,13 @@ impl WorkerSettings {
             usenet: store.live(),
             library: store.live(),
             musicbrainz: store.live(),
+            smtp: store.live(),
         }
+    }
+
+    /// The SMTP settings handle, for download-completed notification email.
+    pub fn smtp(&self) -> Live<SmtpSettings> {
+        self.smtp.clone()
     }
 
     /// The sources turned on right now, plugin download clients included.
@@ -64,6 +71,7 @@ impl WorkerSettings {
         let mut notices = self.clients.settings.subscribe();
         notices.push(self.source_priority.subscribe());
         notices.push(self.musicbrainz.subscribe());
+        notices.push(self.smtp.subscribe());
         notices
     }
 

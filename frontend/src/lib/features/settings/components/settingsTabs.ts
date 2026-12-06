@@ -43,6 +43,7 @@ const settingsTabLoaders: Record<string, SettingsLoader> = {
 	plugins: () => import('./SettingsPlugins.svelte'),
 	wrapped: () => import('./SettingsWrapped.svelte'),
 	advanced: () => import('./SettingsAdvanced.svelte'),
+	smtp: () => import('./SettingsSmtp.svelte'),
 	about: () => import('./SettingsAbout.svelte')
 };
 export async function loadSettingsTab(id: string, isAdmin: boolean): Promise<Component | null> {

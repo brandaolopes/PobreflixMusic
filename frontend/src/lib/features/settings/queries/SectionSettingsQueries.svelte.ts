@@ -35,6 +35,7 @@ export type ReleasePreferences = Schemas['UserPreferences'];
 export type SecuritySettings = Schemas['SecuritySettings'];
 export type SoundAnalysisSettings = Schemas['SoundAnalysisSettings'];
 export type SoundAnalysisStatus = Schemas['SoundAnalysisStatus'];
+export type SmtpSettings = Schemas['SmtpSettings'];
 export type SpotifySettings = Schemas['SpotifySettings'];
 export type VerifyResult = Schemas['VerifyConnectionResponse'];
 export type WrappedSettings = Schemas['WrappedSettings'];
@@ -231,6 +232,14 @@ const youtube = section<YouTubeSettings>(
 );
 export const getYouTubeSettingsQuery = youtube.query;
 export const createSaveYouTubeSettingsMutation = youtube.save;
+
+const smtp = section<SmtpSettings>(
+	'smtp',
+	(signal) => api.v3.GET(v3('/api/v3/settings/smtp'), { signal }),
+	(body) => api.v3.PUT(v3('/api/v3/settings/smtp'), body)
+);
+export const getSmtpSettingsQuery = smtp.query;
+export const createSaveSmtpSettingsMutation = smtp.save;
 
 /** Checks the entered connection without saving it. */
 export const createVerifyNavidromeMutation = () =>

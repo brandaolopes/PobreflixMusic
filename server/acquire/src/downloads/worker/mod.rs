@@ -38,12 +38,14 @@ use crate::downloads::sources::{DownloadSource, SourceHandle};
 use crate::downloads::state::AttemptState;
 use crate::downloads::store::{AttemptRow, StoreError};
 use crate::downloads::watchdog::{RetryPolicy, Watchdog, WatchdogConfig};
+use crate::email::SmtpMailer;
 use crate::landing::LandingService;
 use crate::library_ready::LibraryWait;
 use crate::readiness::SourceReadiness;
 use crate::search_jobs::review::ReviewMode;
 use crate::sources::JournalOwnership;
 use crate::target::Targets;
+use droppedneedle_auth::users::stores::Users;
 use droppedneedle_providers::health::ServiceHealth;
 
 mod cleanup;
@@ -188,6 +190,10 @@ pub struct DownloadWorker {
     journal: Arc<Journal>,
     /// Sources and tuning, read once per pass.
     settings: Arc<WorkerSettings>,
+    /// SMTP mailer for download-completed notification email.
+    smtp: Arc<SmtpMailer>,
+    /// User store, to look up the owner's email address.
+    users: Arc<Users>,
     ownership: JournalOwnership,
     poll_cache: Mutex<HashMap<String, PollMemory>>,
     /// Clients that stopped answering, polled again only once their
@@ -292,6 +298,8 @@ impl DownloadWorker {
     pub fn new(
         journal: Arc<Journal>,
         settings: Arc<WorkerSettings>,
+        smtp: Arc<SmtpMailer>,
+        users: Arc<Users>,
         readiness: SourceReadiness,
         events: droppedneedle_kernel::events::EventHub,
         health: Arc<ServiceHealth>,
@@ -302,6 +310,8 @@ impl DownloadWorker {
             readiness,
             journal,
             settings,
+            smtp,
+            users,
             ownership,
             poll_cache: Mutex::new(HashMap::new()),
             poll_backoff: Mutex::new(HashMap::new()),

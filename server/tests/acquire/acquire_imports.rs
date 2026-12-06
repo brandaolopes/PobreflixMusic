@@ -2256,6 +2256,19 @@ async fn readiness_answers(setup: SourceSetup) -> Vec<bool> {
     let worker = Arc::new(DownloadWorker::new(
         journal,
         rig.worker_settings.clone(),
+        {
+            use droppedneedle_acquire::downloads::email::SmtpMailer;
+            use droppedneedle_auth::sqlite::{AuthDb, Users};
+            let auth_db = AuthDb::new(platform.db.clone(), platform.clock.clone());
+            let users = Arc::new(Users::new(&auth_db));
+            let smtp = Arc::new(SmtpMailer::new(platform.settings.live()));
+            smtp.clone()
+        },
+        {
+            use droppedneedle_auth::sqlite::Users;
+            let auth_db = AuthDb::new(platform.db.clone(), platform.clock.clone());
+            Arc::new(Users::new(&auth_db))
+        },
         readiness.clone(),
         platform.events.clone(),
         Default::default(),

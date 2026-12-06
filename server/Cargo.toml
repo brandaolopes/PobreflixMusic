@@ -81,6 +81,7 @@ time = { version = "0.3", default-features = false, features = ["std", "formatti
 # daylight-saving gaps and repeats. MIT or Unlicense; it brings jiff-core
 # (same author and licence) and nothing else on Linux.
 jiff = { version = "0.2.37", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+lettre = { version = "0.9", default-features = false, features = ["smtp-transport", "rustls-tls", "async-runtimes", "tokio-1"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # Tokenises Newznab indexer responses, which are untrusted XML. MIT, one
 # dependency (memchr, already in the tree). No features: it never touches

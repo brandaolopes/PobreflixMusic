@@ -37,6 +37,7 @@ unicode-normalization.workspace = true
 utoipa.workspace = true
 uuid.workspace = true
 zip.workspace = true
+lettre.workspace = true
 
 [features]
 # Fakes, memory stores and test constructors for the test suites above.

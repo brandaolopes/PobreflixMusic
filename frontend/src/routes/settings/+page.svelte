@@ -33,7 +33,8 @@
 		Activity,
 		Disc3,
 		DatabaseBackup,
-		HeartPulse
+		HeartPulse,
+		Mail
 	} from 'lucide-svelte';
 	import JellyfinIcon from '$lib/media/icons/JellyfinIcon.svelte';
 	import NavidromeIcon from '$lib/media/icons/NavidromeIcon.svelte';
@@ -107,6 +108,7 @@
 		{ id: 'backups', label: 'Backups', tier: 'system', icon: DatabaseBackup },
 		{ id: 'security', label: 'Security', tier: 'system', icon: ShieldCheck },
 		{ id: 'api-keys', label: 'API Keys', tier: 'system', icon: KeyRound },
+		{ id: 'smtp', label: 'SMTP', tier: 'system', icon: Mail },
 		{ id: 'plugins', label: 'Plugins', tier: 'system', icon: Blocks },
 		{ id: 'wrapped', label: 'Wrapped API', tier: 'system', icon: Gift },
 		{ id: 'diagnostics', label: 'Diagnostics', tier: 'system', icon: Activity },

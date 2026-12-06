@@ -21,6 +21,7 @@ use crate::downloads::quarantine::QuarantineReason;
 use crate::downloads::sources::{DownloadSource, SourceError, SourceHandle};
 use crate::downloads::state::{AttemptState, TaskStatus};
 use crate::downloads::store::{AttemptRow, ReimportStart, StoreError, TaskOutcome, TaskRow};
+use crate::dispatch::DispatchOrigin;
 use crate::landing::specs::Disposition;
 use crate::landing::{LandingReport, LandingResult};
 use crate::reason::{Reason, ReasonKind};
@@ -340,6 +341,30 @@ impl DownloadWorker {
                     now,
                 )
                 .await;
+                // Notification email: only for asks a person made or that
+                # result from a followed artist or a wanted watch, never
+                # for upgrades or edition-driven redispatches.
+                let should_notify = matches!(
+                    origin,
+                    DispatchOrigin::User | DispatchOrigin::Follow | DispatchOrigin::Wanted
+                );
+                if should_notify {
+                    let task = task.clone();
+                    let smtp = self.smtp.clone();
+                    let users = self.users.clone();
+                    let user_id = task.user_id.clone();
+                    tokio::spawn(async move {
+                        let Ok(user) = users.get_by_id(&user_id).await else {
+                            return;
+                        };
+                        let Some(email) = user.and_then(|u| u.email) else {
+                            return;
+                        };
+                        if !email.trim().is_empty() {
+                            smtp.send_download_completed(&task, &email).await;
+                        }
+                    });
+                }
             }
             LandingResult::Imported { complete: false } | LandingResult::Held { .. }
                 if report.local_only =>

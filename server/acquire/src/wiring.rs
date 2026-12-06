@@ -17,6 +17,7 @@ use crate::db::AcquireDb;
 use crate::deemix::session::DeemixSession;
 use crate::deemix::source::{MountNeighbours, SourceMemory};
 use crate::dispatch::DownloadDispatch;
+use crate::downloads::email::SmtpMailer;
 use crate::downloads::journal::Journal;
 use crate::downloads::store::StoreError;
 use crate::downloads::worker::{
@@ -975,10 +976,17 @@ impl AcquireSetup {
             config_store.live(),
         ));
 
+        // SMTP mailer for download-completed notification email.
+        let smtp = Arc::new(SmtpMailer::new(config_store.live::<
+            droppedneedle_kernel::runtime_config::secret_sections::SmtpSettings,
+        >()));
+
         // Worker over the live sources and tuning.
         let worker = Arc::new(DownloadWorker::new(
             core.journal.clone(),
             worker_settings,
+            smtp.clone(),
+            users.users.clone(),
             readiness.clone(),
             events.clone(),
             health,
