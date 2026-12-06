@@ -23,7 +23,8 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use super::matching::{
-    FoundRelease, MatchState, MatchSummary, album_tag, file_name_parts, is_various,
+    FoundRelease, MatchState, MatchSummary, SiblingCheck, SingleFromParent, album_tag,
+    file_name_parts, is_various,
 };
 use super::probe::{LandedFile, Landing};
 use super::quality::{RecipeFit, names_format, recipe_fit};
@@ -163,6 +164,17 @@ pub struct Target {
     /// A person confirmed this attempt's candidate outside the quality
     /// band: its files are kept whatever their quality.
     pub quality_waived: bool,
+    /// A person explicitly picked this attempt (`task.picked_by_person &&
+    /// attempt_pinned`), so a same-group edition mismatch holds for them
+    /// instead of automatically rejecting.
+    pub picked_by_person: bool,
+    /// Whether `import_write_tags` is enabled in library settings for this
+    /// landing (resolved fail-closed before matching).
+    pub writes_tags: bool,
+    /// Expected track count from the download plan when known.
+    pub expected_track_count: Option<usize>,
+    /// Expected track title when the download plan holds a single expected track.
+    pub expected_single_title: Option<String>,
 }
 
 impl Target {
@@ -544,6 +556,7 @@ const NOISE_WORDS: &[&str] = &[
     "cd",
     "lp",
     "ep",
+    "single",
     "vinyl",
     "web",
     "flac",
@@ -569,6 +582,67 @@ const NOISE_WORDS: &[&str] = &[
     "volume",
 ];
 
+/// Tokens that identify a numbered or named sequel (extracted after edition/disc
+/// markers are stripped, before `content_words` removes digits and noise words).
+const SEQUEL_MARKERS: &[&str] = &[
+    "ii", "iii", "iv", "v", "vi", "2", "3", "4", "vol", "volume", "part", "pt",
+];
+
+fn sequel_markers(title: &str) -> Vec<&'static str> {
+    words(&strip_edition_words(title))
+        .into_iter()
+        .filter_map(|word| match word.as_str() {
+            "vol" | "volume" => Some("vol"),
+            "part" | "pt" => Some("part"),
+            other => SEQUEL_MARKERS.iter().copied().find(|&m| m == other),
+        })
+        .collect()
+}
+
+/// Phase 1 bypass for a 1-track single album download whose single file comes
+/// from the artist's non-compilation parent album or EP: lets Phase 2 load the
+/// MusicBrainz release and enforce `release.tracks.len() == 1` + recording/ISRC/
+/// AcoustID/length proof.
+fn single_from_parent_phase1_bypass(target: &Target, file: &LandedFile) -> bool {
+    let file_artist = file_artist_tag(file);
+    if file.tag.compilation || is_various(file_artist) || is_various(&file.tag.artist) {
+        return false;
+    }
+    if file_artist.is_empty() || target.artist_name.trim().is_empty() {
+        return false;
+    }
+    let title = match file.tag.title.trim() {
+        "" => file_name_parts(file).2,
+        tagged => tagged.to_owned(),
+    };
+    let want_title = target
+        .expected_single_title
+        .as_deref()
+        .unwrap_or(&target.album_title);
+    if title.trim().is_empty()
+        || string_dist(
+            &strip_edition_words(&title),
+            &strip_edition_words(want_title),
+        ) > NAME_GATE
+    {
+        return false;
+    }
+    let target_artist_words = folded_words(&target.artist_name);
+    let has_tribute = has_unwanted_tribute_marker(file_artist, &target_artist_words)
+        || has_unwanted_tribute_marker(&file.tag.artist, &target_artist_words)
+        || file
+            .tag
+            .album_artist
+            .as_deref()
+            .is_some_and(|aa| has_unwanted_tribute_marker(aa, &target_artist_words));
+    if has_tribute {
+        return false;
+    }
+    artist_dist(file_artist, &target.artist_name) <= NAME_GATE
+        || words_within(file_artist, &target.artist_name)
+        || artist_subset(file_artist, &target.artist_name)
+}
+
 /// Most tagged files name another album by the same artist: their album
 /// titles carry a word the requested title does not. A word of five
 /// letters or more spelled close to one of the requested title's
@@ -588,8 +662,15 @@ impl ImportSpec for WrongAlbum {
         if target.is_track || target.album_title.trim().is_empty() {
             return Verdict::accept();
         }
+        if subject.landing.audio.len() == 1
+            && target.expected_track_count.is_none_or(|n| n == 1)
+            && single_from_parent_phase1_bypass(target, &subject.landing.audio[0])
+        {
+            return Verdict::accept();
+        }
         let artist_words = words(&target.artist_name);
         let wanted = content_words(&target.album_title, &artist_words);
+        let target_sequels = sequel_markers(&target.album_title);
         let tagged: Vec<_> = subject
             .landing
             .audio
@@ -623,10 +704,18 @@ impl ImportSpec for WrongAlbum {
                     .unwrap_or(&file.tag.artist);
                 let same_artist = artist.trim().is_empty()
                     || words(artist).iter().any(|word| artist_words.contains(word));
-                same_artist
-                    && content_words(album_tag(file), &artist_words)
-                        .iter()
-                        .any(|word| !wanted.iter().any(|want| same_word(word, want)))
+                let file_sequels = sequel_markers(album_tag(file));
+                let sequel_differs = file_sequels != target_sequels;
+                let album_words = content_words(album_tag(file), &artist_words);
+                let title_differs = if wanted.is_empty() {
+                    !album_words.is_empty()
+                } else {
+                    !album_words.is_empty()
+                        && album_words
+                            .iter()
+                            .all(|w| !wanted.iter().any(|want| same_word(w, want)))
+                };
+                same_artist && (sequel_differs || title_differs)
             })
             .count();
         if wrong * 2 > tagged.len() {
@@ -822,6 +911,29 @@ impl ImportSpec for PinnedEdition {
     }
 
     fn check(&self, subject: &Subject<'_>) -> Verdict {
+        if matches!(
+            subject.matched.map(|matched| &matched.state),
+            Some(MatchState::Unavailable(_))
+        ) {
+            return Verdict::accept();
+        }
+        if let Some(single) = subject
+            .matched
+            .and_then(|matched| matched.single_from_parent.as_ref())
+        {
+            return match single {
+                SingleFromParent::Retag { parent_album, .. } => Verdict::note(format!(
+                    "taken from '{parent_album}' and tagged as this single"
+                )),
+                SingleFromParent::NeedsHearing { .. } => Verdict::accept(),
+                SingleFromParent::ReadOnlyTags { parent_album } => Verdict::hold(
+                    Reason::AlbumVersionOnly,
+                    format!(
+                        "file is tagged as '{parent_album}' and tag writing is off or format is not writable, so it cannot be retagged as this single"
+                    ),
+                ),
+            };
+        }
         let Some(pin) = subject.target.release_mbid.as_deref() else {
             return Verdict::accept();
         };
@@ -868,6 +980,49 @@ impl ImportSpec for PinnedEdition {
             }
             return Verdict::accept();
         }
+        if let Some(other) = subject
+            .matched
+            .and_then(|matched| matched.other_album.as_deref())
+        {
+            return Verdict::reject(
+                Reason::WrongAlbum,
+                Disposition::Permanent,
+                Some(QuarantineReason::VerifyFailed),
+                format!("the files are tagged as release {other}, which belongs to another album"),
+            );
+        }
+        if let Some(sibling) = subject.matched.map(|matched| &matched.sibling_check) {
+            match sibling {
+                SiblingCheck::EquivalentRetag { source_release_id } => {
+                    return Verdict::note(format!(
+                        "accepted equivalent pressing {source_release_id} and retagged to pinned edition"
+                    ));
+                }
+                SiblingCheck::EquivalentReadOnlyTags { source_release_id } => {
+                    return Verdict::hold(
+                        Reason::NotChosenEdition,
+                        format!(
+                            "matches pinned edition tracks, but tag writing is off or format is not writable, so pressing {source_release_id} tags would remain on disk"
+                        ),
+                    );
+                }
+                SiblingCheck::TracklistDiffers { source_release_id } => {
+                    let detail = format!(
+                        "the files are tagged as release {source_release_id}, whose tracklist or recordings differ from the pinned edition {pin}"
+                    );
+                    if subject.target.picked_by_person {
+                        return Verdict::hold(Reason::NotChosenEdition, detail);
+                    }
+                    return Verdict::reject(
+                        Reason::NotPinnedEdition,
+                        Disposition::Permanent,
+                        None,
+                        detail,
+                    );
+                }
+                SiblingCheck::None => {}
+            }
+        }
         let pinned = subject
             .matched
             .and_then(|matched| matched.best())
@@ -895,14 +1050,18 @@ impl ImportSpec for PinnedEdition {
             .collect();
         let other: Vec<&str> = tagged.iter().copied().filter(|id| !is_pin(id)).collect();
         if !tagged.is_empty() && other.len() * 2 > tagged.len() {
+            let detail = format!(
+                "the files are tagged as release {}, not the pinned edition {pin}",
+                other[0]
+            );
+            if subject.target.picked_by_person {
+                return Verdict::hold(Reason::NotChosenEdition, detail);
+            }
             return Verdict::reject(
                 Reason::NotPinnedEdition,
                 Disposition::Permanent,
-                Some(QuarantineReason::VerifyFailed),
-                format!(
-                    "the files are tagged as release {}, not the pinned edition {pin}",
-                    other[0]
-                ),
+                None,
+                detail,
             );
         }
         let set_aside = subject
@@ -971,6 +1130,38 @@ impl ImportSpec for CloseAlbumMatch {
             return Verdict::hold(
                 Reason::WeakMatch,
                 "no file pairs with a track of the release",
+            );
+        }
+        if let Some(SingleFromParent::NeedsHearing { parent_album, .. }) = subject
+            .matched
+            .and_then(|matched| matched.single_from_parent.as_ref())
+        {
+            let Some(heard) = subject.heard else {
+                return Verdict::hold(
+                    Reason::WeakMatch,
+                    "waiting for AcoustID confirmation of single track from parent album",
+                );
+            };
+            let confirmed = found
+                .release
+                .tracks
+                .first()
+                .filter(|track| !track.recording_id.is_empty())
+                .is_some_and(|track| {
+                    heard.get("0").is_some_and(|recordings| {
+                        recordings
+                            .iter()
+                            .any(|recording| recording.eq_ignore_ascii_case(&track.recording_id))
+                    })
+                });
+            if confirmed {
+                return Verdict::note(format!(
+                    "AcoustID confirmed '{parent_album}' track as this single"
+                ));
+            }
+            return Verdict::hold(
+                Reason::AlbumVersionOnly,
+                format!("AcoustID did not confirm '{parent_album}' track as this single"),
             );
         }
         let distance = found.scored.library_distance();
@@ -1231,7 +1422,7 @@ fn isrc_confirms(mismatch: &ArtistMismatch<'_>, landing: &Landing, found: &Found
     matched > 0 && matched * 2 >= mismatch.checked.len()
 }
 
-fn file_artist_tag(file: &LandedFile) -> &str {
+pub(super) fn file_artist_tag(file: &LandedFile) -> &str {
     file.tag
         .album_artist
         .as_deref()
@@ -1254,7 +1445,7 @@ fn most_common<'a>(values: impl Iterator<Item = &'a str>) -> Option<String> {
         .map(|(value, _)| value.to_owned())
 }
 
-fn has_unwanted_tribute_marker(text: &str, release_artist_words: &[String]) -> bool {
+pub(super) fn has_unwanted_tribute_marker(text: &str, release_artist_words: &[String]) -> bool {
     let text_words = folded_words(text);
     TRIBUTE_MARKERS.iter().any(|marker| {
         text_words.iter().any(|word| word == marker)
@@ -1262,7 +1453,7 @@ fn has_unwanted_tribute_marker(text: &str, release_artist_words: &[String]) -> b
     })
 }
 
-fn normalized_isrcs(raw: &[String]) -> HashSet<String> {
+pub(super) fn normalized_isrcs(raw: &[String]) -> HashSet<String> {
     raw.iter().filter_map(|value| isrc_key(value)).collect()
 }
 
@@ -1492,7 +1683,7 @@ fn remote_folders(remote_names: &[String], file: &str) -> Vec<String> {
 }
 
 /// Lowercase, folded words.
-fn folded_words(text: &str) -> Vec<String> {
+pub(super) fn folded_words(text: &str) -> Vec<String> {
     words(text)
         .iter()
         .map(|word| fold(word))
@@ -1710,7 +1901,7 @@ pub fn artist_conflict(
 }
 
 /// Whether one name's distinctive words all appear in the other's.
-fn words_within(left: &str, right: &str) -> bool {
+pub(super) fn words_within(left: &str, right: &str) -> bool {
     let distinctive = |name: &str| -> HashSet<String> {
         folded_words(name)
             .into_iter()
@@ -2825,6 +3016,8 @@ mod tests {
             set_aside: HashMap::new(),
             other_album: None,
             preferred_group: None,
+            sibling_check: SiblingCheck::None,
+            single_from_parent: None,
         };
         let subject_same = Subject {
             target: &target,
@@ -2871,5 +3064,227 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn pinned_tracklist_mismatch_holds_only_on_person_pinned_attempt_and_fails_over_without_quarantine()
+     {
+        let base_target = Target {
+            artist_name: "Artist".to_owned(),
+            album_title: "Album (Deluxe)".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("rel-deluxe".to_owned()),
+            edition_mode: EditionMode::Pinned,
+            origin: "user".to_owned(),
+            ..Target::default()
+        };
+        let landing = Landing::default();
+        let policy = QualityPolicy::default();
+        let summary = MatchSummary {
+            state: MatchState::Contradictory,
+            found: None,
+            considered: vec![("rel-deluxe".to_owned(), 1.0)],
+            owned: crate::landing::ports::OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: None,
+            preferred_group: None,
+            sibling_check: SiblingCheck::TracklistDiffers {
+                source_release_id: "rel-standard".to_owned(),
+            },
+            single_from_parent: None,
+        };
+
+        // Person-picked attempt holds with Reason::NotChosenEdition.
+        let picked_target = Target {
+            picked_by_person: true,
+            ..base_target.clone()
+        };
+        let picked_subject = Subject {
+            target: &picked_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&picked_subject),
+                Verdict::Hold {
+                    code: Reason::NotChosenEdition,
+                    ..
+                }
+            ),
+            "person-picked tracklist mismatch must hold as NotChosenEdition"
+        );
+
+        // Automatic download or failover rejects as NotPinnedEdition with NO quarantine.
+        let auto_subject = Subject {
+            target: &base_target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&auto_subject),
+                Verdict::Reject(Rejection {
+                    code: Reason::NotPinnedEdition,
+                    disposition: Disposition::Permanent,
+                    quarantine: None,
+                    ..
+                })
+            ),
+            "automatic tracklist mismatch must reject without VerifyFailed quarantine"
+        );
+    }
+
+    #[test]
+    fn pinned_different_release_group_still_rejects_and_quarantines() {
+        let target = Target {
+            artist_name: "Artist".to_owned(),
+            album_title: "Album".to_owned(),
+            release_group_mbid: "rg-1".to_owned(),
+            release_mbid: Some("rel-pin".to_owned()),
+            edition_mode: EditionMode::Pinned,
+            picked_by_person: true,
+            origin: "user".to_owned(),
+            ..Target::default()
+        };
+        let landing = Landing::default();
+        let policy = QualityPolicy::default();
+        let summary = MatchSummary {
+            state: MatchState::Contradictory,
+            found: None,
+            considered: vec![("rel-pin".to_owned(), 1.0)],
+            owned: crate::landing::ports::OwnedTracks::default(),
+            album_copies: HashMap::new(),
+            set_aside: HashMap::new(),
+            other_album: Some("rel-wrong-album".to_owned()),
+            preferred_group: None,
+            sibling_check: SiblingCheck::None,
+            single_from_parent: None,
+        };
+        let subject = Subject {
+            target: &target,
+            landing: &landing,
+            policy: &policy,
+            matched: Some(&summary),
+            heard: None,
+        };
+        assert!(
+            matches!(
+                PinnedEdition.check(&subject),
+                Verdict::Reject(Rejection {
+                    code: Reason::WrongAlbum,
+                    disposition: Disposition::Permanent,
+                    quarantine: Some(QuarantineReason::VerifyFailed),
+                    ..
+                })
+            ),
+            "different release group on pinned album must still reject as WrongAlbum and quarantine"
+        );
+    }
+
+    #[test]
+    fn wrong_album_handles_self_titled_subtitled_multidisc_and_sequels() {
+        let policy = QualityPolicy::default();
+        let check = |artist: &str, wanted_album: &str, tagged_album: &str| -> Verdict {
+            let target = Target {
+                artist_name: artist.to_owned(),
+                album_title: wanted_album.to_owned(),
+                release_group_mbid: "rg-target".to_owned(),
+                ..Target::default()
+            };
+            let landing = Landing {
+                audio: vec![
+                    landed_track(
+                        "/dl/01.flac",
+                        artist,
+                        Some(artist),
+                        tagged_album,
+                        "Track One",
+                        1,
+                        Some(1975),
+                        Some(210.0),
+                        &[],
+                    ),
+                    landed_track(
+                        "/dl/02.flac",
+                        artist,
+                        Some(artist),
+                        tagged_album,
+                        "Track Two",
+                        2,
+                        Some(1975),
+                        Some(220.0),
+                        &[],
+                    ),
+                ],
+                ..Landing::default()
+            };
+            let subject = Subject {
+                target: &target,
+                landing: &landing,
+                policy: &policy,
+                matched: None,
+                heard: None,
+            };
+            WrongAlbum.check(&subject)
+        };
+
+        let is_accept = |verdict: &Verdict| matches!(verdict, Verdict::Accept { .. });
+        let is_wrong_album = |verdict: &Verdict| {
+            matches!(
+                verdict,
+                Verdict::Reject(Rejection {
+                    code: Reason::WrongAlbum,
+                    disposition: Disposition::Permanent,
+                    quarantine: Some(QuarantineReason::VerifyFailed),
+                    ..
+                })
+            )
+        };
+
+        // Self-titled cases
+        let v = check("Led Zeppelin", "Led Zeppelin", "Led Zeppelin");
+        assert!(is_accept(&v), "self-titled exact match must pass: {v:?}");
+        let v = check("Led Zeppelin", "Led Zeppelin", "Led Zeppelin II");
+        assert!(
+            is_wrong_album(&v),
+            "self-titled sequel II must reject: {v:?}"
+        );
+        let v = check("Led Zeppelin", "Led Zeppelin", "Houses of the Holy");
+        assert!(
+            is_wrong_album(&v),
+            "self-titled different album must reject: {v:?}"
+        );
+
+        // Subtitled album passes Phase 1 to Phase 2
+        let v = check("Artist", "Album", "Album: The Complete Story");
+        assert!(is_accept(&v), "subtitled album must pass Phase 1: {v:?}");
+
+        // Multi-disc markers pass with zero false quarantine
+        for disc_tag in ["The Wall (Disc 2)", "The Wall (CD 2)", "The Wall [2 CD]"] {
+            let v = check("Pink Floyd", "The Wall", disc_tag);
+            assert!(
+                is_accept(&v),
+                "multi-disc tag '{disc_tag}' must pass without false quarantine: {v:?}"
+            );
+        }
+
+        // Numbered / Vol. sequels reject
+        for sequel in ["Album 2", "Album Vol. 2"] {
+            let v = check("Artist", "Album", sequel);
+            assert!(
+                is_wrong_album(&v),
+                "sequel '{sequel}' must reject as WrongAlbum: {v:?}"
+            );
+        }
+
+        // "Single" noise word folds cleanly
+        let v = check("Vana", "Pray", "Pray - Single");
+        assert!(is_accept(&v), "Pray - Single must pass: {v:?}");
     }
 }
