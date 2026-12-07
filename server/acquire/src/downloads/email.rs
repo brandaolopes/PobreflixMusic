@@ -67,7 +67,7 @@ impl SmtpMailer {
             .subject(format!(
                 "Seu álbum foi importado: {}",
                 task.album_title
-            )));
+            ))
 
         let builder = match builder {
             Ok(b) => b,
